@@ -1,6 +1,6 @@
 # AI Engineer Journey
 
-Este repositorio documenta mi preparación para convertirme en AI Engineer.
+Este repositorio es un proyecto para una compañía
 
 ## Objetivos
 
