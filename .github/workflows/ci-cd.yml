@@ -1,0 +1,25 @@
+name: MLOps Remote Docker Build
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+
+jobs:
+  build-in-cloud:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout del código
+        uses: actions/checkout@v4
+
+      - name: Configurar Docker Buildx en la Nube
+        uses: docker/setup-buildx-action@v3
+
+      - name: Construir Imagen Docker en GitHub Actions
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: false
+          tags: ai-engineer-journey/mlops-api:latest
