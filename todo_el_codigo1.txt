@@ -1,0 +1,2113 @@
+import pandas as pd
+
+
+class CustomerFeatureEngineer:
+    """Builds customer-level features for machine learning."""
+
+    def __init__(self, dataframe: pd.DataFrame):
+        self.df = dataframe.copy()
+
+    def build_features(self):
+
+        # ---------------------------------------------------------
+        # 1. Reference date
+        # ---------------------------------------------------------
+
+        reference_date = self.df["InvoiceDate"].max() + pd.Timedelta(days=1)
+
+        # ---------------------------------------------------------
+        # 2. Separate purchases from returns
+        # ---------------------------------------------------------
+
+        purchases = self.df[self.df["Quantity"] > 0].copy()
+        returns = self.df[self.df["Quantity"] < 0].copy()
+
+        # ---------------------------------------------------------
+        # 3. Customer-level purchase metrics
+        # ---------------------------------------------------------
+
+        customer_purchase = (
+            purchases.groupby("Customer ID")
+            .agg(
+                LastPurchase=("InvoiceDate", "max"),
+                FirstPurchase=("InvoiceDate", "min"),
+                Frequency=("Invoice", "nunique"),
+                GrossRevenue=("Revenue", "sum"),
+                UniqueProducts=("StockCode", "nunique"),
+            )
+            .reset_index()
+        )
+
+        # ---------------------------------------------------------
+        # 4. Customer-level return metrics
+        # ---------------------------------------------------------
+
+        customer_returns = (
+            returns.groupby("Customer ID")
+            .agg(
+                TotalReturns=("Revenue", lambda x: x.abs().sum())
+            )
+            .reset_index()
+        )
+
+        # ---------------------------------------------------------
+        # 5. Combine purchases and returns
+        # ---------------------------------------------------------
+
+        customer_features = customer_purchase.merge(
+            customer_returns,
+            on="Customer ID",
+            how="left",
+        )
+
+        customer_features["TotalReturns"] = (
+            customer_features["TotalReturns"].fillna(0)
+        )
+
+        # ---------------------------------------------------------
+        # 6. Net revenue
+        # ---------------------------------------------------------
+
+        customer_features["Monetary"] = (
+            customer_features["GrossRevenue"]
+            - customer_features["TotalReturns"]
+        )
+
+        # ---------------------------------------------------------
+        # 7. Average Order Value
+        # ---------------------------------------------------------
+
+        customer_features["AverageOrderValue"] = (
+            customer_features["Monetary"]
+            / customer_features["Frequency"]
+        )
+
+        # ---------------------------------------------------------
+        # 8. Recency
+        # ---------------------------------------------------------
+
+        customer_features["Recency"] = (
+            reference_date
+            - customer_features["LastPurchase"]
+        ).dt.days
+
+        # ---------------------------------------------------------
+        # 9. Customer lifetime
+        # ---------------------------------------------------------
+
+        customer_features["CustomerLifetime"] = (
+            customer_features["LastPurchase"]
+            - customer_features["FirstPurchase"]
+        ).dt.days
+
+        # ---------------------------------------------------------
+        # 10. Return rate
+        # ---------------------------------------------------------
+
+        customer_features["ReturnRate"] = (
+            customer_features["TotalReturns"]
+            / customer_features["GrossRevenue"]
+        )
+
+        customer_features["ReturnRate"] = (
+            customer_features["ReturnRate"].fillna(0)
+        )
+
+        # ---------------------------------------------------------
+        # 11. Final feature order
+        # ---------------------------------------------------------
+
+        customer_features = customer_features[
+            [
+                "Customer ID",
+                "LastPurchase",
+                "FirstPurchase",
+                "Frequency",
+                "GrossRevenue",
+                "Monetary",
+                "TotalReturns",
+                "UniqueProducts",
+                "Recency",
+                "CustomerLifetime",
+                "AverageOrderValue",
+                "ReturnRate",
+            ]
+        ]
+
+        return customer_featuresimport pandas as pd
+
+
+class DataCleaner:
+    """Cleans and prepares retail transaction data for analysis and ML."""
+
+    def __init__(self, dataframe: pd.DataFrame):
+        self.df = dataframe.copy()
+
+    def clean(self):
+
+        # --------------------------------------------------
+        # 1. Remove exact duplicate transactions
+        # --------------------------------------------------
+        self.df = self.df.drop_duplicates()
+
+        # --------------------------------------------------
+        # 2. Remove transactions with invalid prices
+        # --------------------------------------------------
+        self.df = self.df[self.df["Price"] >= 0]
+
+        # --------------------------------------------------
+        # 3. Calculate transaction revenue
+        # --------------------------------------------------
+        self.df["Revenue"] = (
+            self.df["Quantity"] * self.df["Price"]
+        )
+
+        # --------------------------------------------------
+        # 4. Separate sales from returns
+        # --------------------------------------------------
+        self.df["Gross Revenue"] = self.df["Revenue"].where(
+            self.df["Quantity"] > 0,
+            0
+        )
+
+        self.df["Returns"] = self.df["Revenue"].where(
+            self.df["Quantity"] < 0,
+            0
+        )
+
+        # --------------------------------------------------
+        # 5. Net revenue
+        # --------------------------------------------------
+        self.df["Net Revenue"] = (
+            self.df["Gross Revenue"] + self.df["Returns"]
+        )
+
+        # --------------------------------------------------
+        # 6. Remove rows without a valid customer identifier
+        #    ONLY for customer-level ML.
+        #
+        #    Transaction-level analysis retains these rows.
+        # --------------------------------------------------
+
+        self.customer_df = self.df[
+            self.df["Customer ID"].notna()
+        ].copy()
+
+        # --------------------------------------------------
+        # 7. Validate resulting data
+        # --------------------------------------------------
+
+        if self.df["Revenue"].isna().any():
+            raise ValueError("Revenue contains missing values.")
+
+        if self.df["Net Revenue"].isna().any():
+            raise ValueError("Net Revenue contains missing values.")
+
+        if (self.df["Price"] < 0).any():
+            raise ValueError("Negative prices remain after cleaning.")
+
+        # --------------------------------------------------
+        # 8. Return transaction-level cleaned dataset
+        # --------------------------------------------------
+
+        return self.df
+
+    def customer_data(self):
+        """Return cleaned transactions with valid Customer IDs."""
+
+        if not hasattr(self, "customer_df"):
+            raise RuntimeError(
+                "Run clean() before requesting customer-level data."
+            )
+
+        return self.customer_df.copy()import pandas as pd
+
+
+class DataInspector:
+    """Inspects suspicious records in the dataset."""
+
+    def __init__(self, dataframe: pd.DataFrame):
+        self.df = dataframe
+
+    def inspect(self):
+
+        print("\n========== DATA INSPECTION ==========\n")
+
+        print("\nNegative Quantities\n")
+        print(self.df[self.df["Quantity"] < 0].head(10))
+
+        print("\nNegative Prices\n")
+        print(self.df[self.df["Price"] < 0])
+
+        print("\nDuplicate Rows\n")
+        print(self.df[self.df.duplicated()].head(10))from pathlib import Path
+import pandas as pd
+
+
+class DataLoader:
+    """Loads datasets from the project's data directory."""
+
+    def __init__(self):
+        self.project_root = Path(__file__).resolve().parent.parent
+        self.raw_data_path = self.project_root / "data" / "raw"
+
+    def load_excel(self, filename: str) -> pd.DataFrame:
+        file_path = self.raw_data_path / filename
+
+        if not file_path.exists():
+            raise FileNotFoundError(f"File not found: {file_path}")
+
+        return pd.read_excel(file_path)import pandas as pd
+
+
+class DataProfiler:
+    """Genera un resumen básico del dataset."""
+
+    def __init__(self, dataframe: pd.DataFrame):
+        self.df = dataframe
+
+    def summary(self):
+        print("\n========== DATASET SUMMARY ==========\n")
+
+        print(f"Rows: {self.df.shape[0]}")
+        print(f"Columns: {self.df.shape[1]}")
+
+        print("\nColumn Names:")
+        for column in self.df.columns:
+            print(f"- {column}")
+
+        print("\nMissing Values:")
+        print(self.df.isnull().sum())
+
+        print("\nData Types:")
+        print(self.df.dtypes)import pandas as pd
+
+
+class DataValidator:
+    """Performs basic data quality validation."""
+
+    def __init__(self, dataframe: pd.DataFrame):
+        self.df = dataframe
+
+    def validate(self):
+
+        print("\n========== DATA VALIDATION ==========\n")
+
+        print(f"Duplicate rows: {self.df.duplicated().sum()}")
+
+        print(f"Missing Customer IDs: {self.df['Customer ID'].isna().sum()}")
+
+        print(f"Missing Descriptions: {self.df['Description'].isna().sum()}")
+
+        print(f"Negative quantities: {(self.df['Quantity'] < 0).sum()}")
+
+        print(f"Negative prices: {(self.df['Price'] < 0).sum()}")
+
+        print(f"Unique invoices: {self.df['Invoice'].nunique()}")
+
+        print(f"Unique products: {self.df['StockCode'].nunique()}")
+
+        print(f"Unique customers: {self.df['Customer ID'].nunique()}")
+
+        print(f"Countries: {self.df['Country'].nunique()}")
+
+        print(f"Oldest invoice: {self.df['InvoiceDate'].min()}")
+
+        print(f"Newest invoice: {self.df['InvoiceDate'].max()}")import os
+import joblib
+import pandas as pd
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import RandomizedSearchCV
+
+class HyperparameterTuner:
+    """Busca la mejor configuración de hiperparámetros para el modelo."""
+    
+    def __init__(self, train_dataset: pd.DataFrame):
+        self.df = train_dataset.copy()
+        self.feature_columns = [
+            "Recency", "Frequency", "GrossRevenue", "Monetary",
+            "TotalReturns", "UniqueProducts", "CustomerLifetime",
+            "AverageOrderValue", "ReturnRate"
+        ]
+        self.target_column = "Repurchased"
+        os.makedirs("models", exist_ok=True)
+
+    def tune_random_forest(self):
+        X_train = self.df[self.feature_columns]
+        y_train = self.df[self.target_column]
+
+        # 1. Definir el espacio de búsqueda (las opciones a probar)
+        # Nota: 'class_weight': ['balanced'] es la clave secreta para mejorar nuestro Recall
+        param_dist = {
+            'n_estimators': [100, 200, 300, 500],
+            'max_depth': [5, 8, 10, 15, None],
+            'min_samples_split': [2, 5, 10],
+            'min_samples_leaf': [1, 2, 5, 10],
+            'class_weight': ['balanced', None] 
+        }
+
+        rf = RandomForestClassifier(random_state=42, n_jobs=-1)
+
+        # 2. Configurar la búsqueda aleatoria
+        # Probará 10 combinaciones distintas al azar usando Validación Cruzada (cv=3)
+        random_search = RandomizedSearchCV(
+            estimator=rf,
+            param_distributions=param_dist,
+            n_iter=10, 
+            scoring='roc_auc',
+            cv=3, 
+            random_state=42,
+            n_jobs=-1,
+            verbose=1
+        )
+
+        print("\n========== HYPERPARAMETER TUNING ==========\n")
+        print("Iniciando búsqueda de hiperparámetros para Random Forest...")
+        print("Esto puede tardar unos segundos...\n")
+        
+        # 3. Entrenar y buscar
+        random_search.fit(X_train, y_train)
+
+        best_model = random_search.best_estimator_
+        
+        print("\n✅ Búsqueda completada.")
+        print(f"Mejor ROC-AUC en validación cruzada: {random_search.best_score_:.4f}")
+        print("\nMejores hiperparámetros encontrados:")
+        for param, value in random_search.best_params_.items():
+            print(f" - {param}: {value}")
+
+        # 4. Guardar el modelo optimizado como nuestra nueva arma secreta
+        save_path = "models/tuned_random_forest.pkl"
+        joblib.dump(best_model, save_path)
+        print(f"\n✅ Modelo optimizado guardado en '{save_path}'")
+
+        return best_modelimport os
+import warnings
+import joblib
+import numpy as np
+import pandas as pd
+
+from sklearn.model_selection import RandomizedSearchCV, GridSearchCV, StratifiedKFold
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import (
+    RandomForestClassifier,
+    HistGradientBoostingClassifier,
+)
+from sklearn.svm import SVC
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.neural_network import MLPClassifier
+
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+)
+
+from xgboost import XGBClassifier
+from lightgbm import LGBMClassifier
+
+warnings.filterwarnings("ignore")
+
+
+class MLBenchmark:
+    """
+    Compares and optimizes multiple machine learning models
+    for temporal customer repurchase prediction.
+    """
+
+    def __init__(self, train_dataset, test_dataset):
+
+        self.train_df = train_dataset.copy()
+        self.test_df = test_dataset.copy()
+
+        self.feature_columns = [
+    "Recency",
+    "Frequency",
+    "Monetary",
+    "UniqueProducts",
+    "CustomerLifetime",
+    "AverageOrderValue",
+    "OrdersPerMonth",
+    "AvgDaysBetweenOrders",
+    "RecentOrders30d",
+    "RecentRevenue30d",
+    "RecentOrders90d",
+    "RecentRevenue90d",
+    "ReturnRate",
+    "ReturnCount",
+    "RevenuePerMonth",
+]
+
+        self.target_column = "Repurchased"
+
+        os.makedirs("models", exist_ok=True)
+        os.makedirs("reports", exist_ok=True)
+
+    # ============================================================
+    # DATA
+    # ============================================================
+
+    def prepare_data(self):
+
+        X_train = self.train_df[self.feature_columns]
+        y_train = self.train_df[self.target_column]
+
+        X_test = self.test_df[self.feature_columns]
+        y_test = self.test_df[self.target_column]
+
+        return X_train, X_test, y_train, y_test
+
+    # ============================================================
+    # EVALUATION
+    # ============================================================
+
+    def evaluate_model(self, model, X_test, y_test):
+
+        predictions = model.predict(X_test)
+
+        if hasattr(model, "predict_proba"):
+            probabilities = model.predict_proba(X_test)[:, 1]
+
+        else:
+            probabilities = model.decision_function(X_test)
+
+        return {
+            "Accuracy": accuracy_score(y_test, predictions),
+            "Precision": precision_score(
+                y_test,
+                predictions,
+                zero_division=0
+            ),
+            "Recall": recall_score(
+                y_test,
+                predictions,
+                zero_division=0
+            ),
+            "F1": f1_score(
+                y_test,
+                predictions,
+                zero_division=0
+            ),
+            "ROC-AUC": roc_auc_score(
+                y_test,
+                probabilities
+            ),
+        }
+
+    # ============================================================
+    # SEARCH
+    # ============================================================
+
+    def optimize_model(
+        self,
+        name,
+        model,
+        param_distributions,
+        X_train,
+        y_train,
+        search_type="random",
+        n_iter=10,
+    ):
+
+        print(f"\nOptimizing {name}...")
+
+        cv = StratifiedKFold(
+            n_splits=3,
+            shuffle=True,
+            random_state=42,
+        )
+
+        if search_type == "grid":
+
+            search = GridSearchCV(
+                estimator=model,
+                param_grid=param_distributions,
+                scoring="roc_auc",
+                cv=cv,
+                n_jobs=-1,
+                verbose=0,
+            )
+
+        else:
+
+            search = RandomizedSearchCV(
+                estimator=model,
+                param_distributions=param_distributions,
+                n_iter=n_iter,
+                scoring="roc_auc",
+                cv=cv,
+                random_state=42,
+                n_jobs=-1,
+                verbose=0,
+            )
+
+        search.fit(X_train, y_train)
+
+        print(
+            f"Best CV ROC-AUC: "
+            f"{search.best_score_:.4f}"
+        )
+
+        print("Best parameters:")
+
+        for key, value in search.best_params_.items():
+            print(f"- {key}: {value}")
+
+        return search.best_estimator_, search.best_score_
+
+    # ============================================================
+    # BENCHMARK
+    # ============================================================
+
+    def run(self):
+
+        X_train, X_test, y_train, y_test = self.prepare_data()
+
+        print("\n========== ML BENCHMARK ==========\n")
+
+        print(
+            f"Training customers: {len(X_train):,}"
+        )
+
+        print(
+            f"Testing customers: {len(X_test):,}"
+        )
+
+        print(
+            f"Features: {len(self.feature_columns)}"
+        )
+
+        results = []
+        trained_models = {}
+
+        # ========================================================
+        # 1. LOGISTIC REGRESSION
+        # ========================================================
+
+        logistic = Pipeline(
+            [
+                ("scaler", StandardScaler()),
+                (
+                    "model",
+                    LogisticRegression(
+                        max_iter=2000,
+                        random_state=42,
+                    ),
+                ),
+            ]
+        )
+
+        logistic_params = {
+            "model__C": [
+                0.01,
+                0.1,
+                1,
+                10,
+                100,
+            ],
+            "model__class_weight": [
+                None,
+                "balanced",
+            ],
+        }
+
+        logistic, _ = self.optimize_model(
+            "Logistic Regression",
+            logistic,
+            logistic_params,
+            X_train,
+            y_train,
+            search_type="grid",
+        )
+
+        trained_models["Logistic Regression"] = logistic
+
+        # ========================================================
+        # 2. RANDOM FOREST
+        # ========================================================
+
+        random_forest = RandomForestClassifier(
+            random_state=42,
+            n_jobs=-1,
+        )
+
+        rf_params = {
+            "n_estimators": [
+                200,
+                300,
+                500,
+            ],
+            "max_depth": [
+                4,
+                5,
+                7,
+                10,
+                None,
+            ],
+            "min_samples_split": [
+                2,
+                5,
+                10,
+                20,
+            ],
+            "min_samples_leaf": [
+                1,
+                5,
+                10,
+                20,
+            ],
+            "class_weight": [
+                None,
+                "balanced",
+            ],
+        }
+
+        random_forest, _ = self.optimize_model(
+            "Random Forest",
+            random_forest,
+            rf_params,
+            X_train,
+            y_train,
+            n_iter=15,
+        )
+
+        trained_models["Random Forest"] = random_forest
+
+        # ========================================================
+        # 3. XGBOOST
+        # ========================================================
+
+        xgboost = XGBClassifier(
+            objective="binary:logistic",
+            eval_metric="logloss",
+            random_state=42,
+            n_jobs=-1,
+        )
+
+        xgb_params = {
+            "n_estimators": [
+                100,
+                200,
+                300,
+                500,
+            ],
+            "max_depth": [
+                2,
+                3,
+                4,
+                5,
+                6,
+            ],
+            "learning_rate": [
+                0.01,
+                0.03,
+                0.05,
+                0.1,
+            ],
+            "subsample": [
+                0.7,
+                0.8,
+                1.0,
+            ],
+            "colsample_bytree": [
+                0.7,
+                0.8,
+                1.0,
+            ],
+            "min_child_weight": [
+                1,
+                3,
+                5,
+            ],
+        }
+
+        xgboost, _ = self.optimize_model(
+            "XGBoost",
+            xgboost,
+            xgb_params,
+            X_train,
+            y_train,
+            n_iter=15,
+        )
+
+        trained_models["XGBoost"] = xgboost
+
+        # ========================================================
+        # 4. LIGHTGBM
+        # ========================================================
+
+        lightgbm = LGBMClassifier(
+            objective="binary",
+            random_state=42,
+            n_jobs=-1,
+            verbosity=-1,
+        )
+
+        lgbm_params = {
+            "n_estimators": [
+                100,
+                200,
+                300,
+                500,
+            ],
+            "max_depth": [
+                -1,
+                3,
+                5,
+                7,
+                10,
+            ],
+            "num_leaves": [
+                7,
+                15,
+                31,
+                63,
+            ],
+            "learning_rate": [
+                0.01,
+                0.03,
+                0.05,
+                0.1,
+            ],
+            "min_child_samples": [
+                10,
+                20,
+                30,
+                50,
+            ],
+            "subsample": [
+                0.7,
+                0.8,
+                1.0,
+            ],
+        }
+
+        lightgbm, _ = self.optimize_model(
+            "LightGBM",
+            lightgbm,
+            lgbm_params,
+            X_train,
+            y_train,
+            n_iter=15,
+        )
+
+        trained_models["LightGBM"] = lightgbm
+
+        # ========================================================
+        # 5. HISTOGRAM GRADIENT BOOSTING
+        # ========================================================
+
+        hist_gradient = HistGradientBoostingClassifier(
+            random_state=42,
+        )
+
+        hist_params = {
+            "max_iter": [
+                100,
+                200,
+                300,
+            ],
+            "learning_rate": [
+                0.03,
+                0.05,
+                0.1,
+            ],
+            "max_leaf_nodes": [
+                7,
+                15,
+                31,
+            ],
+            "max_depth": [
+                None,
+                3,
+                5,
+                7,
+            ],
+            "min_samples_leaf": [
+                10,
+                20,
+                30,
+            ],
+            "l2_regularization": [
+                0,
+                0.1,
+                1,
+            ],
+        }
+
+        hist_gradient, _ = self.optimize_model(
+            "HistGradientBoosting",
+            hist_gradient,
+            hist_params,
+            X_train,
+            y_train,
+            n_iter=15,
+        )
+
+        trained_models["HistGradientBoosting"] = hist_gradient
+
+        # ========================================================
+        # 6. SVM
+        # ========================================================
+
+        svm = Pipeline(
+            [
+                ("scaler", StandardScaler()),
+                (
+                    "model",
+                    SVC(
+                        probability=True,
+                        random_state=42,
+                    ),
+                ),
+            ]
+        )
+
+        svm_params = {
+            "model__C": [
+                0.1,
+                1,
+                10,
+                100,
+            ],
+            "model__gamma": [
+                "scale",
+                "auto",
+                0.001,
+                0.01,
+                0.1,
+            ],
+            "model__kernel": [
+                "rbf",
+                "linear",
+            ],
+            "model__class_weight": [
+                None,
+                "balanced",
+            ],
+        }
+
+        svm, _ = self.optimize_model(
+            "SVM",
+            svm,
+            svm_params,
+            X_train,
+            y_train,
+            n_iter=10,
+        )
+
+        trained_models["SVM"] = svm
+
+        # ========================================================
+        # 7. KNN
+        # ========================================================
+
+        knn = Pipeline(
+            [
+                ("scaler", StandardScaler()),
+                (
+                    "model",
+                    KNeighborsClassifier(),
+                ),
+            ]
+        )
+
+        knn_params = {
+            "model__n_neighbors": [
+                5,
+                10,
+                15,
+                20,
+                30,
+                50,
+            ],
+            "model__weights": [
+                "uniform",
+                "distance",
+            ],
+            "model__metric": [
+                "euclidean",
+                "manhattan",
+                "minkowski",
+            ],
+        }
+
+        knn, _ = self.optimize_model(
+            "KNN",
+            knn,
+            knn_params,
+            X_train,
+            y_train,
+            search_type="grid",
+        )
+
+        trained_models["KNN"] = knn
+
+        # ========================================================
+        # 8. NEURAL NETWORK
+        # ========================================================
+
+        neural_network = Pipeline(
+            [
+                ("scaler", StandardScaler()),
+                (
+                    "model",
+                    MLPClassifier(
+                        max_iter=1000,
+                        early_stopping=True,
+                        validation_fraction=0.15,
+                        random_state=42,
+                    ),
+                ),
+            ]
+        )
+
+        nn_params = {
+            "model__hidden_layer_sizes": [
+                (16,),
+                (32,),
+                (64,),
+                (32, 16),
+                (64, 32),
+            ],
+            "model__activation": [
+                "relu",
+                "tanh",
+            ],
+            "model__alpha": [
+                0.0001,
+                0.001,
+                0.01,
+                0.1,
+            ],
+            "model__learning_rate_init": [
+                0.0005,
+                0.001,
+                0.005,
+            ],
+        }
+
+        neural_network, _ = self.optimize_model(
+            "Neural Network",
+            neural_network,
+            nn_params,
+            X_train,
+            y_train,
+            n_iter=10,
+        )
+
+        trained_models["Neural Network"] = neural_network
+
+        # ========================================================
+        # FINAL TEST EVALUATION
+        # ========================================================
+
+        print(
+            "\n========== FINAL TEST EVALUATION ==========\n"
+        )
+
+        for name, model in trained_models.items():
+
+            metrics = self.evaluate_model(
+                model,
+                X_test,
+                y_test,
+            )
+
+            metrics["Model"] = name
+
+            results.append(metrics)
+
+            print(
+                f"{name:<25} "
+                f"ROC-AUC: {metrics['ROC-AUC']:.4f}"
+            )
+
+        # ========================================================
+        # RESULTS TABLE
+        # ========================================================
+
+        results_df = pd.DataFrame(results)
+
+        results_df = results_df[
+            [
+                "Model",
+                "Accuracy",
+                "Precision",
+                "Recall",
+                "F1",
+                "ROC-AUC",
+            ]
+        ]
+
+        results_df = results_df.sort_values(
+            "ROC-AUC",
+            ascending=False,
+        )
+
+        print(
+            "\n========== MODEL LEADERBOARD ==========\n"
+        )
+
+        print(
+            results_df.round(4).to_string(
+                index=False
+            )
+        )
+
+        # ========================================================
+        # SAVE RESULTS
+        # ========================================================
+
+        results_path = "reports/ml_benchmark_results.csv"
+
+        results_df.to_csv(
+            results_path,
+            index=False,
+        )
+
+        print(
+            f"\nResults saved to '{results_path}'"
+        )
+
+        # ========================================================
+        # BEST MODEL
+        # ========================================================
+
+        best_model_name = results_df.iloc[0]["Model"]
+
+        best_model = trained_models[
+            best_model_name
+        ]
+
+        model_filename = (
+            best_model_name
+            .lower()
+            .replace(" ", "_")
+        )
+
+        best_model_path = (
+            f"models/best_benchmark_{model_filename}.pkl"
+        )
+
+        joblib.dump(
+            best_model,
+            best_model_path,
+        )
+
+        print(
+            f"Best model: {best_model_name}"
+        )
+
+        print(
+            f"Best test ROC-AUC: "
+            f"{results_df.iloc[0]['ROC-AUC']:.4f}"
+        )
+
+        print(
+            f"Best model saved to "
+            f"'{best_model_path}'"
+        )
+
+        return results_dfimport pandas as pd
+
+
+class MLReadinessChecker:
+    """Validates customer features before machine learning."""
+
+    def __init__(self, dataframe: pd.DataFrame):
+        self.df = dataframe.copy()
+
+    def check(self):
+
+        print("\n========== ML READINESS CHECK ==========\n")
+
+        feature_columns = [
+            "Recency",
+            "Frequency",
+            "GrossRevenue",
+            "Monetary",
+            "AverageOrderValue",
+            "TotalReturns",
+            "UniqueProducts",
+            "CustomerLifetime",
+            "ReturnRate",
+        ]
+
+        features = self.df[feature_columns]
+
+        print(f"Customers: {len(features):,}")
+        print(f"Features: {len(feature_columns)}")
+
+        # --------------------------------------------------
+        # Missing values
+        # --------------------------------------------------
+
+        print("\nMissing Values:")
+        print(features.isna().sum())
+
+        # --------------------------------------------------
+        # Infinite values
+        # --------------------------------------------------
+
+        print("\nInfinite Values:")
+        print(
+            features.isin(
+                [float("inf"), float("-inf")]
+            ).sum()
+        )
+
+        # --------------------------------------------------
+        # Negative values
+        # --------------------------------------------------
+
+        print("\nNegative Values:")
+
+        for column in feature_columns:
+            count = (features[column] < 0).sum()
+            print(f"{column}: {count}")
+
+        # --------------------------------------------------
+        # Feature statistics
+        # --------------------------------------------------
+
+        print("\nFeature Statistics:")
+        print(features.describe().T)
+
+        # --------------------------------------------------
+        # Customers with non-positive monetary value
+        # --------------------------------------------------
+
+        print("\nCustomers with Non-Positive Monetary:")
+        print(
+            (features["Monetary"] <= 0).sum()
+        )
+
+        # --------------------------------------------------
+        # Return rate diagnostics
+        # --------------------------------------------------
+
+        print("\nReturnRate > 100%:")
+        print(
+            (features["ReturnRate"] > 1).sum()
+        )
+
+        print("\nReturnRate > 500%:")
+        print(
+            (features["ReturnRate"] > 5).sum()
+        )
+
+        # --------------------------------------------------
+        # Correlation matrix
+        # --------------------------------------------------
+
+        print("\nCorrelation Matrix:")
+        print(
+            features.corr().round(2)
+        )
+
+        print("\n========== ML READINESS COMPLETE ==========\n")import os
+import pandas as pd
+import joblib
+
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier
+from xgboost import XGBClassifier
+
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+)
+
+
+class ModelComparison:
+    """Compares candidate models for customer repurchase prediction."""
+
+    def __init__(self):
+        self.feature_columns = [
+            "Recency",
+            "Frequency",
+            "Monetary",
+            "UniqueProducts",
+            "CustomerLifetime",
+            "AverageOrderValue",
+            "OrdersPerMonth",
+            "AvgDaysBetweenOrders",
+            "RecentOrders30d",
+            "RecentRevenue30d",
+            "RecentOrders90d",
+            "RecentRevenue90d",
+            "ReturnRate",
+            "ReturnCount",
+            "RevenuePerMonth",
+        ]
+
+        self.target_column = "Repurchased"
+
+        os.makedirs("models", exist_ok=True)
+        os.makedirs("reports", exist_ok=True)
+
+    def evaluate(self, model, X_train, X_test, y_train, y_test):
+
+        model.fit(X_train, y_train)
+
+        predictions = model.predict(X_test)
+        probabilities = model.predict_proba(X_test)[:, 1]
+
+        return {
+            "Accuracy": accuracy_score(y_test, predictions),
+            "Precision": precision_score(
+                y_test,
+                predictions,
+                zero_division=0,
+            ),
+            "Recall": recall_score(
+                y_test,
+                predictions,
+                zero_division=0,
+            ),
+            "F1": f1_score(
+                y_test,
+                predictions,
+                zero_division=0,
+            ),
+            "ROC-AUC": roc_auc_score(
+                y_test,
+                probabilities,
+            ),
+        }
+
+    def compare(self, train_dataset, test_dataset):
+
+        X_train = train_dataset[self.feature_columns]
+        y_train = train_dataset[self.target_column]
+
+        X_test = test_dataset[self.feature_columns]
+        y_test = test_dataset[self.target_column]
+
+        print("\n========== MODEL COMPARISON ==========\n")
+
+        print(f"Training customers: {len(X_train):,}")
+        print(f"Testing customers: {len(X_test):,}")
+
+        models = {
+            "Logistic Regression": Pipeline(
+                [
+                    ("scaler", StandardScaler()),
+                    (
+                        "model",
+                        LogisticRegression(
+                            max_iter=2000,
+                            random_state=42,
+                        ),
+                    ),
+                ]
+            ),
+
+            "Random Forest": RandomForestClassifier(
+                n_estimators=300,
+                max_depth=8,
+                min_samples_leaf=5,
+                random_state=42,
+                n_jobs=-1,
+            ),
+
+            "XGBoost": XGBClassifier(
+                n_estimators=300,
+                max_depth=6,
+                learning_rate=0.05,
+                random_state=42,
+                n_jobs=-1,
+                eval_metric="logloss",
+            ),
+        }
+
+        results = []
+
+        best_roc_auc = -1
+        best_model_name = None
+        best_model = None
+
+        for name, model in models.items():
+
+            metrics = self.evaluate(
+                model,
+                X_train,
+                X_test,
+                y_train,
+                y_test,
+            )
+
+            metrics["Model"] = name
+
+            results.append(metrics)
+
+            if metrics["ROC-AUC"] > best_roc_auc:
+
+                best_roc_auc = metrics["ROC-AUC"]
+                best_model_name = name
+                best_model = model
+
+        results_df = pd.DataFrame(results)
+
+        results_df = results_df[
+            [
+                "Model",
+                "Accuracy",
+                "Precision",
+                "Recall",
+                "F1",
+                "ROC-AUC",
+            ]
+        ]
+
+        print(
+            results_df.round(4).to_string(index=False)
+        )
+
+        metrics_path = "reports/model_metrics.csv"
+
+        results_df.to_csv(
+            metrics_path,
+            index=False,
+        )
+
+        print(
+            f"\nMetrics saved to '{metrics_path}'"
+        )
+
+        if best_model is not None:
+
+            safe_name = (
+                best_model_name
+                .replace(" ", "_")
+                .lower()
+            )
+
+            model_path = (
+                f"models/best_model_{safe_name}.pkl"
+            )
+
+            joblib.dump(
+                best_model,
+                model_path,
+            )
+
+            print(
+                f"Best model: {best_model_name}"
+            )
+
+            print(
+                f"Model saved to '{model_path}'"
+            )
+
+        return results_dfimport os
+import joblib
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+class ModelInsights:
+    """Extrae explicabilidad de negocio a partir de un modelo entrenado."""
+    
+    def __init__(self, model_path: str, feature_names: list):
+        self.model_path = model_path
+        self.feature_names = feature_names
+        # Cargar el modelo guardado
+        self.model = joblib.load(self.model_path)
+        os.makedirs("reports", exist_ok=True)
+
+    def plot_feature_importance(self):
+        # Extraer el peso matemático de cada variable
+        importances = self.model.feature_importances_
+        
+        # Crear un DataFrame ordenado
+        df_imp = pd.DataFrame({
+            'Variable': self.feature_names,
+            'Importancia': importances
+        }).sort_values(by='Importancia', ascending=False)
+        
+        print("\n========== FEATURE IMPORTANCE ==========\n")
+        print(df_imp.to_string(index=False))
+        
+        # Generar y guardar el gráfico
+        plt.figure(figsize=(10, 6))
+        sns.barplot(x='Importancia', y='Variable', data=df_imp, palette='viridis')
+        plt.title('Importancia de las Variables para la Recompra (Random Forest)')
+        plt.xlabel('Peso en la decisión del modelo')
+        plt.ylabel('Variable')
+        plt.tight_layout()
+        
+        save_path = 'reports/feature_importance.png'
+        plt.savefig(save_path)
+        print(f"\n✅ Gráfico de negocio guardado en '{save_path}'")import pandas as pd
+
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (
+    classification_report,
+    confusion_matrix,
+    roc_auc_score,
+)
+
+
+class CustomerRepurchaseModel:
+    """Prepares customer data and trains a repurchase prediction model."""
+
+    def __init__(self, dataframe: pd.DataFrame):
+        self.df = dataframe.copy()
+
+        self.feature_columns = [
+            "Recency",
+            "Frequency",
+            "GrossRevenue",
+            "Monetary",
+            "TotalReturns",
+            "UniqueProducts",
+            "CustomerLifetime",
+            "AverageOrderValue",
+            "ReturnRate",
+        ]
+
+        self.target_column = "Repurchased"
+
+    def prepare_data(self):
+
+        X = self.df[self.feature_columns].copy()
+        y = self.df[self.target_column].copy()
+
+        X_train, X_test, y_train, y_test = train_test_split(
+            X,
+            y,
+            test_size=0.20,
+            random_state=42,
+            stratify=y,
+        )
+
+        scaler = StandardScaler()
+
+        X_train_scaled = scaler.fit_transform(X_train)
+        X_test_scaled = scaler.transform(X_test)
+
+        return (
+            X_train_scaled,
+            X_test_scaled,
+            y_train,
+            y_test,
+            scaler,
+        )
+
+    def train(self):
+
+        (
+            X_train,
+            X_test,
+            y_train,
+            y_test,
+            scaler,
+        ) = self.prepare_data()
+
+        model = LogisticRegression(
+            max_iter=1000,
+            random_state=42,
+        )
+
+        model.fit(X_train, y_train)
+
+        predictions = model.predict(X_test)
+        probabilities = model.predict_proba(X_test)[:, 1]
+
+        print("\n========== MODEL TRAINING ==========\n")
+
+        print(f"Training samples: {len(y_train):,}")
+        print(f"Testing samples: {len(y_test):,}")
+
+        print("\nClassification Report:")
+        print(
+            classification_report(
+                y_test,
+                predictions,
+                digits=4,
+            )
+        )
+
+        print("\nConfusion Matrix:")
+        print(
+            confusion_matrix(
+                y_test,
+                predictions,
+            )
+        )
+
+        print("\nROC-AUC:")
+        print(
+            f"{roc_auc_score(y_test, probabilities):.4f}"
+        )
+
+        return model, scaler"""
+preprocessing.py
+
+Funciones para limpiar y preparar datos antes del análisis.
+"""
+
+import pandas as pd
+
+
+def load_csv(file_path: str) -> pd.DataFrame:
+    """
+    Carga un archivo CSV y devuelve un DataFrame de pandas.
+
+    Parameters
+    ----------
+    file_path : str
+        Ruta del archivo CSV.
+
+    Returns
+    -------
+    pd.DataFrame
+        DataFrame con los datos cargados.
+    """
+
+    return pd.read_csv(file_path)import pandas as pd
+
+
+class SalesAnalyzer:
+    """Business analysis for retail sales."""
+
+    def __init__(self, dataframe: pd.DataFrame):
+        self.df = dataframe.copy()
+
+    def run(self):
+
+        print("\n========== SALES ANALYSIS ==========\n")
+
+        gross_revenue = self.df["Gross Revenue"].sum()
+        returns = self.df["Returns"].sum()
+        net_revenue = self.df["Net Revenue"].sum()
+
+        return_rate = abs(returns) / gross_revenue if gross_revenue else 0
+
+        print(f"Gross Revenue: £{gross_revenue:,.2f}")
+        print(f"Returns: £{returns:,.2f}")
+        print(f"Net Revenue: £{net_revenue:,.2f}")
+        print(f"Return Rate: {return_rate:.2%}")
+
+        total_orders = self.df["Invoice"].nunique()
+
+        print(f"Total Orders: {total_orders}")
+
+        average_order_value = (
+            self.df.groupby("Invoice")["Net Revenue"]
+            .sum()
+            .mean()
+        )
+
+        print(f"Average Net Order Value: £{average_order_value:,.2f}")
+
+        print("\nTop 10 Countries by Net Revenue\n")
+
+        country_sales = (
+            self.df.groupby("Country")["Net Revenue"]
+            .sum()
+            .sort_values(ascending=False)
+            .head(10)
+        )
+
+        print(country_sales)
+
+        print("\nTop 10 Products by Net Revenue\n")
+
+        product_sales = (
+            self.df.groupby("Description")["Net Revenue"]
+            .sum()
+            .sort_values(ascending=False)
+            .head(10)
+        )
+
+        print(product_sales)import pandas as pd
+
+
+class CustomerTargetEngineer:
+    """Creates temporal customer features and a repurchase target."""
+
+    def __init__(
+        self,
+        dataframe: pd.DataFrame,
+        cutoff_date: str,
+        prediction_window_days: int = 30,
+    ):
+        self.df = dataframe.copy()
+        self.cutoff_date = pd.Timestamp(cutoff_date)
+        self.prediction_window_days = prediction_window_days
+
+    def build_target(self):
+
+        prediction_end = (
+            self.cutoff_date
+            + pd.Timedelta(days=self.prediction_window_days)
+        )
+
+        # ============================================================
+        # HISTORICAL DATA
+        # Only information available BEFORE the cutoff is used.
+        # ============================================================
+
+        historical = self.df[
+            self.df["InvoiceDate"] <= self.cutoff_date
+        ].copy()
+
+        historical = historical[
+            historical["Customer ID"].notna()
+        ].copy()
+
+        # Positive purchases only for behavioral purchase metrics.
+        purchases = historical[
+            historical["Quantity"] > 0
+        ].copy()
+
+        # ============================================================
+        # BASIC CUSTOMER FEATURES
+        # ============================================================
+
+        customer_features = (
+            historical
+            .groupby("Customer ID")
+            .agg(
+                LastPurchase=("InvoiceDate", "max"),
+                FirstPurchase=("InvoiceDate", "min"),
+                Frequency=("Invoice", "nunique"),
+                GrossRevenue=("Gross Revenue", "sum"),
+                Monetary=("Net Revenue", "sum"),
+                TotalReturns=("Returns", "sum"),
+                UniqueProducts=("StockCode", "nunique"),
+            )
+            .reset_index()
+        )
+
+        # ============================================================
+        # RECENCY
+        # ============================================================
+
+        customer_features["Recency"] = (
+            self.cutoff_date
+            - customer_features["LastPurchase"]
+        ).dt.days
+
+        # ============================================================
+        # CUSTOMER LIFETIME
+        # ============================================================
+
+        customer_features["CustomerLifetime"] = (
+            customer_features["LastPurchase"]
+            - customer_features["FirstPurchase"]
+        ).dt.days
+
+        # ============================================================
+        # AVERAGE ORDER VALUE
+        # ============================================================
+
+        customer_features["AverageOrderValue"] = (
+            customer_features["Monetary"]
+            / customer_features["Frequency"].replace(0, 1)
+        )
+
+        # ============================================================
+        # RETURN RATE
+        # ============================================================
+
+        gross_revenue_safe = (
+            customer_features["GrossRevenue"]
+            .replace(0, pd.NA)
+        )
+
+        customer_features["ReturnRate"] = (
+            customer_features["TotalReturns"].abs()
+            / gross_revenue_safe
+        )
+
+        customer_features["ReturnRate"] = (
+            customer_features["ReturnRate"]
+            .replace([float("inf"), -float("inf")], 0)
+            .fillna(0)
+        )
+
+        # ============================================================
+        # MONTHLY ACTIVITY
+        # ============================================================
+
+        customer_features["CustomerLifetimeMonths"] = (
+            customer_features["CustomerLifetime"]
+            .clip(lower=1)
+            / 30.0
+        )
+
+        customer_features["OrdersPerMonth"] = (
+            customer_features["Frequency"]
+            / customer_features["CustomerLifetimeMonths"]
+        )
+
+        customer_features["RevenuePerMonth"] = (
+            customer_features["Monetary"]
+            / customer_features["CustomerLifetimeMonths"]
+        )
+
+        # ============================================================
+        # ORDER INTERVAL
+        # ============================================================
+
+        order_dates = (
+            purchases[
+                [
+                    "Customer ID",
+                    "Invoice",
+                    "InvoiceDate",
+                ]
+            ]
+            .drop_duplicates()
+            .sort_values(
+                ["Customer ID", "InvoiceDate"]
+            )
+        )
+
+        order_dates["DaysBetweenOrders"] = (
+            order_dates
+            .groupby("Customer ID")["InvoiceDate"]
+            .diff()
+            .dt.days
+        )
+
+        avg_days_between = (
+            order_dates
+            .groupby("Customer ID")["DaysBetweenOrders"]
+            .mean()
+            .rename("AvgDaysBetweenOrders")
+        )
+
+        customer_features = customer_features.merge(
+            avg_days_between,
+            on="Customer ID",
+            how="left",
+        )
+
+        # Customers with only one order have no interval.
+        customer_features["AvgDaysBetweenOrders"] = (
+            customer_features["AvgDaysBetweenOrders"]
+            .fillna(customer_features["CustomerLifetime"])
+            .fillna(0)
+        )
+
+        # ============================================================
+        # RECENT BEHAVIOR — 30 DAYS
+        # ============================================================
+
+        recent_30_start = (
+            self.cutoff_date
+            - pd.Timedelta(days=30)
+        )
+
+        recent_30 = purchases[
+            purchases["InvoiceDate"] > recent_30_start
+        ]
+
+        recent_30_features = (
+            recent_30
+            .groupby("Customer ID")
+            .agg(
+                RecentOrders30d=("Invoice", "nunique"),
+                RecentRevenue30d=("Net Revenue", "sum"),
+            )
+            .reset_index()
+        )
+
+        customer_features = customer_features.merge(
+            recent_30_features,
+            on="Customer ID",
+            how="left",
+        )
+
+        # ============================================================
+        # RECENT BEHAVIOR — 90 DAYS
+        # ============================================================
+
+        recent_90_start = (
+            self.cutoff_date
+            - pd.Timedelta(days=90)
+        )
+
+        recent_90 = purchases[
+            purchases["InvoiceDate"] > recent_90_start
+        ]
+
+        recent_90_features = (
+            recent_90
+            .groupby("Customer ID")
+            .agg(
+                RecentOrders90d=("Invoice", "nunique"),
+                RecentRevenue90d=("Net Revenue", "sum"),
+            )
+            .reset_index()
+        )
+
+        customer_features = customer_features.merge(
+            recent_90_features,
+            on="Customer ID",
+            how="left",
+        )
+
+        # ============================================================
+        # RETURN COUNT
+        # ============================================================
+
+        returns = historical[
+            historical["Quantity"] < 0
+        ]
+
+        return_counts = (
+            returns
+            .groupby("Customer ID")
+            .size()
+            .rename("ReturnCount")
+            .reset_index()
+        )
+
+        customer_features = customer_features.merge(
+            return_counts,
+            on="Customer ID",
+            how="left",
+        )
+
+        # ============================================================
+        # FILL FEATURES CREATED BY WINDOWS
+        # ============================================================
+
+        zero_fill_columns = [
+            "RecentOrders30d",
+            "RecentRevenue30d",
+            "RecentOrders90d",
+            "RecentRevenue90d",
+            "ReturnCount",
+        ]
+
+        for column in zero_fill_columns:
+            customer_features[column] = (
+                customer_features[column]
+                .fillna(0)
+            )
+
+        # ============================================================
+        # CLEAN NUMERIC VALUES
+        # ============================================================
+
+        numeric_columns = [
+            "Recency",
+            "Frequency",
+            "Monetary",
+            "UniqueProducts",
+            "CustomerLifetime",
+            "AverageOrderValue",
+            "OrdersPerMonth",
+            "AvgDaysBetweenOrders",
+            "RecentOrders30d",
+            "RecentRevenue30d",
+            "RecentOrders90d",
+            "RecentRevenue90d",
+            "ReturnRate",
+            "ReturnCount",
+            "RevenuePerMonth",
+        ]
+
+        customer_features[numeric_columns] = (
+            customer_features[numeric_columns]
+            .replace([float("inf"), -float("inf")], 0)
+            .fillna(0)
+        )
+
+        # ============================================================
+        # FUTURE PURCHASE TARGET
+        #
+        # IMPORTANT:
+        # The future period is ONLY used to create the target.
+        # It must never enter the features.
+        # ============================================================
+
+        future_purchases = self.df[
+            (self.df["InvoiceDate"] > self.cutoff_date)
+            & (self.df["InvoiceDate"] <= prediction_end)
+            & (self.df["Quantity"] > 0)
+            & (self.df["Customer ID"].notna())
+        ]
+
+        future_customers = set(
+            future_purchases["Customer ID"].unique()
+        )
+
+        customer_features["Repurchased"] = (
+            customer_features["Customer ID"]
+            .isin(future_customers)
+            .astype(int)
+        )
+
+        # ============================================================
+        # FINAL FEATURE ORDER
+        # ============================================================
+
+        final_columns = [
+            "Customer ID",
+            "LastPurchase",
+            "FirstPurchase",
+            "Frequency",
+            "GrossRevenue",
+            "Monetary",
+            "TotalReturns",
+            "UniqueProducts",
+            "Recency",
+            "CustomerLifetime",
+            "AverageOrderValue",
+            "OrdersPerMonth",
+            "AvgDaysBetweenOrders",
+            "RecentOrders30d",
+            "RecentRevenue30d",
+            "RecentOrders90d",
+            "RecentRevenue90d",
+            "ReturnRate",
+            "ReturnCount",
+            "RevenuePerMonth",
+            "Repurchased",
+        ]
+
+        return customer_features[final_columns]import os
+import joblib
+import pandas as pd
+
+from sklearn.metrics import (
+    precision_score,
+    recall_score,
+    f1_score,
+    accuracy_score,
+)
+
+
+class ThresholdOptimizer:
+    """Evaluates classification thresholds for business decision-making."""
+
+    def __init__(
+        self,
+        model_path,
+        test_dataset,
+    ):
+        self.model_path = model_path
+        self.df = test_dataset.copy()
+
+        self.feature_columns = [
+            "Recency",
+            "Frequency",
+            "GrossRevenue",
+            "Monetary",
+            "TotalReturns",
+            "UniqueProducts",
+            "CustomerLifetime",
+            "AverageOrderValue",
+            "ReturnRate",
+        ]
+
+        self.target_column = "Repurchased"
+
+    def evaluate(self):
+
+        model = joblib.load(self.model_path)
+
+        X_test = self.df[self.feature_columns]
+        y_test = self.df[self.target_column]
+
+        probabilities = model.predict_proba(X_test)[:, 1]
+
+        thresholds = [
+            0.20,
+            0.25,
+            0.30,
+            0.35,
+            0.40,
+            0.45,
+            0.50,
+            0.55,
+            0.60,
+            0.65,
+            0.70,
+            0.75,
+            0.80,
+        ]
+
+        results = []
+
+        for threshold in thresholds:
+
+            predictions = (
+                probabilities >= threshold
+            ).astype(int)
+
+            results.append(
+                {
+                    "Threshold": threshold,
+                    "Accuracy": accuracy_score(
+                        y_test,
+                        predictions,
+                    ),
+                    "Precision": precision_score(
+                        y_test,
+                        predictions,
+                        zero_division=0,
+                    ),
+                    "Recall": recall_score(
+                        y_test,
+                        predictions,
+                        zero_division=0,
+                    ),
+                    "F1": f1_score(
+                        y_test,
+                        predictions,
+                        zero_division=0,
+                    ),
+                    "Customers Targeted": int(
+                        predictions.sum()
+                    ),
+                }
+            )
+
+        results_df = pd.DataFrame(results)
+
+        print(
+            "\n========== THRESHOLD OPTIMIZATION ==========\n"
+        )
+
+        print(
+            results_df.round(4).to_string(
+                index=False
+            )
+        )
+
+        os.makedirs("reports", exist_ok=True)
+
+        output_path = (
+            "reports/threshold_metrics.csv"
+        )
+
+        results_df.to_csv(
+            output_path,
+            index=False,
+        )
+
+        print(
+            f"\nThreshold results saved to '{output_path}'"
+        )
+
+        return results_df

@@ -9,6 +9,9 @@ from sklearn.metrics import (
     accuracy_score,
 )
 
+# Importación centralizada
+from src.config import FEATURE_COLUMNS, TARGET_COLUMN
+
 
 class ThresholdOptimizer:
     """Evaluates classification thresholds for business decision-making."""
@@ -21,19 +24,9 @@ class ThresholdOptimizer:
         self.model_path = model_path
         self.df = test_dataset.copy()
 
-        self.feature_columns = [
-            "Recency",
-            "Frequency",
-            "GrossRevenue",
-            "Monetary",
-            "TotalReturns",
-            "UniqueProducts",
-            "CustomerLifetime",
-            "AverageOrderValue",
-            "ReturnRate",
-        ]
-
-        self.target_column = "Repurchased"
+        # Variables dinámicas desde config
+        self.feature_columns = FEATURE_COLUMNS
+        self.target_column = TARGET_COLUMN
 
     def evaluate(self):
 
@@ -45,25 +38,14 @@ class ThresholdOptimizer:
         probabilities = model.predict_proba(X_test)[:, 1]
 
         thresholds = [
-            0.20,
-            0.25,
-            0.30,
-            0.35,
-            0.40,
-            0.45,
-            0.50,
-            0.55,
-            0.60,
-            0.65,
-            0.70,
-            0.75,
-            0.80,
+            0.20, 0.25, 0.30, 0.35, 0.40, 
+            0.45, 0.50, 0.55, 0.60, 0.65, 
+            0.70, 0.75, 0.80,
         ]
 
         results = []
 
         for threshold in thresholds:
-
             predictions = (
                 probabilities >= threshold
             ).astype(int)
@@ -71,56 +53,23 @@ class ThresholdOptimizer:
             results.append(
                 {
                     "Threshold": threshold,
-                    "Accuracy": accuracy_score(
-                        y_test,
-                        predictions,
-                    ),
-                    "Precision": precision_score(
-                        y_test,
-                        predictions,
-                        zero_division=0,
-                    ),
-                    "Recall": recall_score(
-                        y_test,
-                        predictions,
-                        zero_division=0,
-                    ),
-                    "F1": f1_score(
-                        y_test,
-                        predictions,
-                        zero_division=0,
-                    ),
-                    "Customers Targeted": int(
-                        predictions.sum()
-                    ),
+                    "Accuracy": accuracy_score(y_test, predictions),
+                    "Precision": precision_score(y_test, predictions, zero_division=0),
+                    "Recall": recall_score(y_test, predictions, zero_division=0),
+                    "F1": f1_score(y_test, predictions, zero_division=0),
+                    "Customers Targeted": int(predictions.sum()),
                 }
             )
 
         results_df = pd.DataFrame(results)
 
-        print(
-            "\n========== THRESHOLD OPTIMIZATION ==========\n"
-        )
-
-        print(
-            results_df.round(4).to_string(
-                index=False
-            )
-        )
+        print("\n========== THRESHOLD OPTIMIZATION ==========\n")
+        print(results_df.round(4).to_string(index=False))
 
         os.makedirs("reports", exist_ok=True)
+        output_path = "reports/threshold_metrics.csv"
+        results_df.to_csv(output_path, index=False)
 
-        output_path = (
-            "reports/threshold_metrics.csv"
-        )
-
-        results_df.to_csv(
-            output_path,
-            index=False,
-        )
-
-        print(
-            f"\nThreshold results saved to '{output_path}'"
-        )
+        print(f"\nThreshold results saved to '{output_path}'")
 
         return results_df

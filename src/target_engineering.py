@@ -1,5 +1,5 @@
 import pandas as pd
-
+from src.config import FEATURE_COLUMNS, TARGET_COLUMN
 
 class CustomerTargetEngineer:
     """Creates temporal customer features and a repurchase target."""
@@ -15,37 +15,23 @@ class CustomerTargetEngineer:
         self.prediction_window_days = prediction_window_days
 
     def build_target(self):
-
         prediction_end = (
             self.cutoff_date
             + pd.Timedelta(days=self.prediction_window_days)
         )
 
         # ============================================================
-        # HISTORICAL DATA
-        # Only information available BEFORE the cutoff is used.
+        # HISTORICAL DATA (Strictly before cutoff)
         # ============================================================
-
-        historical = self.df[
-            self.df["InvoiceDate"] <= self.cutoff_date
-        ].copy()
-
-        historical = historical[
-            historical["Customer ID"].notna()
-        ].copy()
-
-        # Positive purchases only for behavioral purchase metrics.
-        purchases = historical[
-            historical["Quantity"] > 0
-        ].copy()
+        historical = self.df[self.df["InvoiceDate"] <= self.cutoff_date].copy()
+        historical = historical[historical["Customer ID"].notna()].copy()
+        purchases = historical[historical["Quantity"] > 0].copy()
 
         # ============================================================
-        # BASIC CUSTOMER FEATURES
+        # BASIC CUSTOMER FEATURES & RFM
         # ============================================================
-
         customer_features = (
-            historical
-            .groupby("Customer ID")
+            historical.groupby("Customer ID")
             .agg(
                 LastPurchase=("InvoiceDate", "max"),
                 FirstPurchase=("InvoiceDate", "min"),
@@ -58,47 +44,21 @@ class CustomerTargetEngineer:
             .reset_index()
         )
 
-        # ============================================================
-        # RECENCY
-        # ============================================================
-
         customer_features["Recency"] = (
-            self.cutoff_date
-            - customer_features["LastPurchase"]
+            self.cutoff_date - customer_features["LastPurchase"]
         ).dt.days
-
-        # ============================================================
-        # CUSTOMER LIFETIME
-        # ============================================================
 
         customer_features["CustomerLifetime"] = (
-            customer_features["LastPurchase"]
-            - customer_features["FirstPurchase"]
+            customer_features["LastPurchase"] - customer_features["FirstPurchase"]
         ).dt.days
-
-        # ============================================================
-        # AVERAGE ORDER VALUE
-        # ============================================================
-
-        customer_features["AverageOrderValue"] = (
-            customer_features["Monetary"]
-            / customer_features["Frequency"].replace(0, 1)
-        )
 
         # ============================================================
         # RETURN RATE
         # ============================================================
-
-        gross_revenue_safe = (
-            customer_features["GrossRevenue"]
-            .replace(0, pd.NA)
-        )
-
+        gross_revenue_safe = customer_features["GrossRevenue"].replace(0, pd.NA)
         customer_features["ReturnRate"] = (
-            customer_features["TotalReturns"].abs()
-            / gross_revenue_safe
+            customer_features["TotalReturns"].abs() / gross_revenue_safe
         )
-
         customer_features["ReturnRate"] = (
             customer_features["ReturnRate"]
             .replace([float("inf"), -float("inf")], 0)
@@ -106,204 +66,65 @@ class CustomerTargetEngineer:
         )
 
         # ============================================================
-        # MONTHLY ACTIVITY
+        # ORDER INTERVAL (Fixing the 0 logic)
         # ============================================================
-
-        customer_features["CustomerLifetimeMonths"] = (
-            customer_features["CustomerLifetime"]
-            .clip(lower=1)
-            / 30.0
-        )
-
-        customer_features["OrdersPerMonth"] = (
-            customer_features["Frequency"]
-            / customer_features["CustomerLifetimeMonths"]
-        )
-
-        customer_features["RevenuePerMonth"] = (
-            customer_features["Monetary"]
-            / customer_features["CustomerLifetimeMonths"]
-        )
-
-        # ============================================================
-        # ORDER INTERVAL
-        # ============================================================
-
         order_dates = (
-            purchases[
-                [
-                    "Customer ID",
-                    "Invoice",
-                    "InvoiceDate",
-                ]
-            ]
+            purchases[["Customer ID", "Invoice", "InvoiceDate"]]
             .drop_duplicates()
-            .sort_values(
-                ["Customer ID", "InvoiceDate"]
-            )
+            .sort_values(["Customer ID", "InvoiceDate"])
         )
 
         order_dates["DaysBetweenOrders"] = (
-            order_dates
-            .groupby("Customer ID")["InvoiceDate"]
+            order_dates.groupby("Customer ID")["InvoiceDate"]
             .diff()
             .dt.days
         )
 
         avg_days_between = (
-            order_dates
-            .groupby("Customer ID")["DaysBetweenOrders"]
+            order_dates.groupby("Customer ID")["DaysBetweenOrders"]
             .mean()
             .rename("AvgDaysBetweenOrders")
         )
 
         customer_features = customer_features.merge(
-            avg_days_between,
-            on="Customer ID",
-            how="left",
+            avg_days_between, on="Customer ID", how="left"
         )
 
-        # Customers with only one order have no interval.
-        customer_features["AvgDaysBetweenOrders"] = (
-            customer_features["AvgDaysBetweenOrders"]
-            .fillna(customer_features["CustomerLifetime"])
-            .fillna(0)
-        )
+        # Creamos una bandera binaria explícita. 
+        # AvgDaysBetweenOrders se queda como NaN intencionalmente para clientes de 1 compra.
+        customer_features["HasMultipleOrders"] = (
+            customer_features["Frequency"] > 1
+        ).astype(int)
 
         # ============================================================
-        # RECENT BEHAVIOR — 30 DAYS
+        # RECENT BEHAVIOR — 30 & 90 DAYS
         # ============================================================
-
-        recent_30_start = (
-            self.cutoff_date
-            - pd.Timedelta(days=30)
-        )
-
-        recent_30 = purchases[
-            purchases["InvoiceDate"] > recent_30_start
-        ]
-
-        recent_30_features = (
-            recent_30
-            .groupby("Customer ID")
-            .agg(
-                RecentOrders30d=("Invoice", "nunique"),
-                RecentRevenue30d=("Net Revenue", "sum"),
+        for days in [30, 90]:
+            recent_start = self.cutoff_date - pd.Timedelta(days=days)
+            recent_purchases = purchases[purchases["InvoiceDate"] > recent_start]
+            
+            recent_features = (
+                recent_purchases.groupby("Customer ID")
+                .agg(
+                    **{
+                        f"RecentOrders{days}d": ("Invoice", "nunique"),
+                        f"RecentRevenue{days}d": ("Net Revenue", "sum"),
+                    }
+                )
+                .reset_index()
             )
-            .reset_index()
-        )
-
-        customer_features = customer_features.merge(
-            recent_30_features,
-            on="Customer ID",
-            how="left",
-        )
-
-        # ============================================================
-        # RECENT BEHAVIOR — 90 DAYS
-        # ============================================================
-
-        recent_90_start = (
-            self.cutoff_date
-            - pd.Timedelta(days=90)
-        )
-
-        recent_90 = purchases[
-            purchases["InvoiceDate"] > recent_90_start
-        ]
-
-        recent_90_features = (
-            recent_90
-            .groupby("Customer ID")
-            .agg(
-                RecentOrders90d=("Invoice", "nunique"),
-                RecentRevenue90d=("Net Revenue", "sum"),
+            
+            customer_features = customer_features.merge(
+                recent_features, on="Customer ID", how="left"
             )
-            .reset_index()
-        )
-
-        customer_features = customer_features.merge(
-            recent_90_features,
-            on="Customer ID",
-            how="left",
-        )
-
-        # ============================================================
-        # RETURN COUNT
-        # ============================================================
-
-        returns = historical[
-            historical["Quantity"] < 0
-        ]
-
-        return_counts = (
-            returns
-            .groupby("Customer ID")
-            .size()
-            .rename("ReturnCount")
-            .reset_index()
-        )
-
-        customer_features = customer_features.merge(
-            return_counts,
-            on="Customer ID",
-            how="left",
-        )
-
-        # ============================================================
-        # FILL FEATURES CREATED BY WINDOWS
-        # ============================================================
-
-        zero_fill_columns = [
-            "RecentOrders30d",
-            "RecentRevenue30d",
-            "RecentOrders90d",
-            "RecentRevenue90d",
-            "ReturnCount",
-        ]
-
-        for column in zero_fill_columns:
-            customer_features[column] = (
-                customer_features[column]
-                .fillna(0)
-            )
-
-        # ============================================================
-        # CLEAN NUMERIC VALUES
-        # ============================================================
-
-        numeric_columns = [
-            "Recency",
-            "Frequency",
-            "Monetary",
-            "UniqueProducts",
-            "CustomerLifetime",
-            "AverageOrderValue",
-            "OrdersPerMonth",
-            "AvgDaysBetweenOrders",
-            "RecentOrders30d",
-            "RecentRevenue30d",
-            "RecentOrders90d",
-            "RecentRevenue90d",
-            "ReturnRate",
-            "ReturnCount",
-            "RevenuePerMonth",
-        ]
-
-        customer_features[numeric_columns] = (
-            customer_features[numeric_columns]
-            .replace([float("inf"), -float("inf")], 0)
-            .fillna(0)
-        )
+            
+            # Fill NAs for recent windows with 0
+            customer_features[f"RecentOrders{days}d"] = customer_features[f"RecentOrders{days}d"].fillna(0)
+            customer_features[f"RecentRevenue{days}d"] = customer_features[f"RecentRevenue{days}d"].fillna(0)
 
         # ============================================================
         # FUTURE PURCHASE TARGET
-        #
-        # IMPORTANT:
-        # The future period is ONLY used to create the target.
-        # It must never enter the features.
         # ============================================================
-
         future_purchases = self.df[
             (self.df["InvoiceDate"] > self.cutoff_date)
             & (self.df["InvoiceDate"] <= prediction_end)
@@ -311,42 +132,15 @@ class CustomerTargetEngineer:
             & (self.df["Customer ID"].notna())
         ]
 
-        future_customers = set(
-            future_purchases["Customer ID"].unique()
-        )
-
-        customer_features["Repurchased"] = (
-            customer_features["Customer ID"]
-            .isin(future_customers)
-            .astype(int)
+        future_customers = set(future_purchases["Customer ID"].unique())
+        customer_features[TARGET_COLUMN] = (
+            customer_features["Customer ID"].isin(future_customers).astype(int)
         )
 
         # ============================================================
-        # FINAL FEATURE ORDER
+        # FINAL FEATURE SELECTION FROM CONFIG
         # ============================================================
-
-        final_columns = [
-            "Customer ID",
-            "LastPurchase",
-            "FirstPurchase",
-            "Frequency",
-            "GrossRevenue",
-            "Monetary",
-            "TotalReturns",
-            "UniqueProducts",
-            "Recency",
-            "CustomerLifetime",
-            "AverageOrderValue",
-            "OrdersPerMonth",
-            "AvgDaysBetweenOrders",
-            "RecentOrders30d",
-            "RecentRevenue30d",
-            "RecentOrders90d",
-            "RecentRevenue90d",
-            "ReturnRate",
-            "ReturnCount",
-            "RevenuePerMonth",
-            "Repurchased",
-        ]
-
+        # Aseguramos que solo salgan las variables declaradas en config.py
+        final_columns = ["Customer ID"] + FEATURE_COLUMNS + [TARGET_COLUMN]
+        
         return customer_features[final_columns]
