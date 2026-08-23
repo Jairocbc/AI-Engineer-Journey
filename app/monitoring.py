@@ -1,8 +1,7 @@
 import pandas as pd
+from evidently.metrics import DatasetDriftMetric
 from evidently.report import Report
-from evidently.metric_preset import DataDriftPreset
 
-# Generamos un dataset de referencia simulado (baseline de entrenamiento)
 reference_data = pd.DataFrame({
     "Recency": [10.0, 20.0, 15.0, 30.0, 5.0],
     "Frequency": [2.0, 5.0, 3.0, 1.0, 8.0],
@@ -19,15 +18,21 @@ reference_data = pd.DataFrame({
 })
 
 def calculate_drift(current_data_dict: dict) -> dict:
-    current_df = pd.DataFrame([current_data_dict])
-    
-    report = Report(metrics=[DataDriftPreset()])
-    report.run(reference_data=reference_data, current_data=current_df)
-    
-    result = report.as_dict()
-    drift_detected = result["metrics"][0]["result"]["dataset_drift"]
-    
-    return {
-        "dataset_drift_detected": drift_detected,
-        "metrics_summary": result["metrics"][0]["result"]
-    }
+    try:
+        current_df = pd.DataFrame([current_data_dict])
+        report = Report(metrics=[DatasetDriftMetric()])
+        report.run(reference_data=reference_data, current_data=current_df)
+        
+        result = report.as_dict()
+        metric_res = result["metrics"][0]["result"]
+        
+        return {
+            "status": "success",
+            "dataset_drift_detected": metric_res.get("dataset_drift", False),
+            "share_of_drifted_columns": metric_res.get("share_of_drifted_columns", 0.0)
+        }
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": str(e)
+        }
