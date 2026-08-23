@@ -1,4 +1,4 @@
-name: MLOps Remote Docker Build
+name: MLOps Remote Test & Docker Build
 
 on:
   push:
@@ -7,12 +7,26 @@ on:
     branches: [ "main", "master" ]
 
 jobs:
-  build-in-cloud:
+  test-and-build:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout del código
         uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Ejecutar pruebas de la API (Pytest)
+        run: |
+          pytest -v
 
       - name: Configurar Docker Buildx en la Nube
         uses: docker/setup-buildx-action@v3
