@@ -3,8 +3,13 @@ uvicorn
 pandas
 numpy
 joblib
-scikit-learn==1.6.1
+scikit-learn
 pydantic
 pytest
 httpx
 evidently
+xgboost
+lightgbm
+openpyxl
+matplotlib
+seaborn
