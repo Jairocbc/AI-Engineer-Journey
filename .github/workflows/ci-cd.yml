@@ -26,7 +26,7 @@ jobs:
 
       - name: Ejecutar pruebas de la API (Pytest)
         run: |
-          pytest -v
+          python -m pytest -v
 
       - name: Configurar Docker Buildx en la Nube
         uses: docker/setup-buildx-action@v3
