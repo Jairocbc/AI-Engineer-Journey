@@ -1,7 +1,13 @@
+import os
 import joblib
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
+
+# Priorizar el archivo funcional best_model.joblib
+DEFAULT_PATH = "best_model.joblib"
+FALLBACK_PATH = "models/best_benchmark_random_forest.pkl"
+MODEL_PATH = os.getenv("MODEL_PATH", DEFAULT_PATH if os.path.exists(DEFAULT_PATH) else FALLBACK_PATH)
 
 app = FastAPI(
     title="Customer Repurchase Prediction API",
@@ -9,9 +15,8 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Cargar el modelo guardado
 try:
-    model = joblib.load("best_model.joblib")
+    model = joblib.load(MODEL_PATH)
 except Exception as e:
     model = None
 
@@ -55,6 +60,9 @@ def predict(input_data: CustomerInput):
         payload = input_data.model_dump() if hasattr(input_data, "model_dump") else input_data.dict()
         data = pd.DataFrame([payload])
         
+        if hasattr(model, "feature_names_in_"):
+            data = data[model.feature_names_in_]
+            
         prediction = model.predict(data)
         probability = float(model.predict_proba(data)[:, 1][0])
         
