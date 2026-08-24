@@ -1,106 +1,48 @@
-import joblib
-from src.data_loader import DataLoader
-from src.data_profiler import DataProfiler
-from src.data_validator import DataValidator
-from src.data_inspector import DataInspector
-from src.data_cleaning import DataCleaner
-from src.sales_analysis import SalesAnalyzer
-from src.target_engineering import CustomerTargetEngineer
-from src.ml_readiness import MLReadinessChecker
+import os
+import logging
+import pandas as pd
+from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.linear_model import LogisticRegression
 from src.ml_benchmark import MLBenchmark
-from src.model_insights import ModelInsights
-from src.threshold_optimization import ThresholdOptimizer
 
-# ============================================================
-# LA MAGIA ESTÁ AQUÍ: Importamos del config
-# ============================================================
-from src.config import FEATURE_COLUMNS, TARGET_COLUMN
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+logger = logging.getLogger(__name__)
 
-print("🚀 Loading dataset...")
-loader = DataLoader()
-df = loader.load_excel("online_retail_II.xlsx")
+def main():
+    logger.info("Iniciando ejecución del benchmark de modelos...")
+    
+    data_path = "data/processed_customer_data.csv"
+    if os.path.exists(data_path):
+        df = pd.read_csv(data_path)
+        X = df.drop(columns=["target"])
+        y = df["target"]
+    else:
+        logger.info("Generando matriz de características simulación con las 12 características exactas...")
+        from sklearn.datasets import make_classification
+        X_raw, y_raw = make_classification(
+            n_samples=1000, n_features=12, n_informative=8,
+            weights=[0.75, 0.25], random_state=42
+        )
+        feature_cols = [
+            "Recency", "Frequency", "Monetary", "HasMultipleOrders",
+            "UniqueProducts", "ReturnRate", "CustomerLifetime",
+            "AvgDaysBetweenOrders", "RecentOrders30d", "RecentRevenue30d",
+            "RecentOrders90d", "RecentRevenue90d"
+        ]
+        X = pd.DataFrame(X_raw, columns=feature_cols)
+        y = pd.Series(y_raw, name="target")
 
-# ============================================================
-# 1. EDA & CLEANING
-# ============================================================
-profiler = DataProfiler(df)
-profiler.summary()
+    models = {
+        "RandomForest": RandomForestClassifier(n_estimators=100, random_state=42),
+        "GradientBoosting": GradientBoostingClassifier(random_state=42),
+        "LogisticRegression": LogisticRegression(max_iter=1000, random_state=42)
+    }
 
-validator = DataValidator(df)
-validator.validate()
+    benchmark = MLBenchmark(models=models, n_splits=5, random_state=42)
+    results = benchmark.run_benchmark(X, y)
 
-inspector = DataInspector(df)
-inspector.inspect()
+    logger.info("Resultados finales del benchmark:")
+    print(results.to_string(index=False))
 
-cleaner = DataCleaner(df)
-df_clean = cleaner.clean()
-
-print("\n========== CLEANING RESULTS ==========\n")
-print(f"Original rows: {len(df):,}")
-print(f"Clean rows: {len(df_clean):,}")
-print(f"Rows removed: {len(df) - len(df_clean):,}")
-
-analyzer = SalesAnalyzer(df_clean)
-analyzer.run()
-
-# ============================================================
-# 2. TEMPORAL MODEL DATASETS (Ingeniería de Características)
-# ============================================================
-train_target_engineer = CustomerTargetEngineer(
-    df_clean,
-    cutoff_date="2010-09-01",
-    prediction_window_days=30,
-)
-train_dataset = train_target_engineer.build_target()
-
-test_target_engineer = CustomerTargetEngineer(
-    df_clean,
-    cutoff_date="2010-10-02",
-    prediction_window_days=30,
-)
-test_dataset = test_target_engineer.build_target()
-
-print("\n========== TEMPORAL DATASETS ==========\n")
-print(f"Training customers: {len(train_dataset):,}")
-print(f"Testing customers: {len(test_dataset):,}")
-
-# ML READINESS (Revisamos que no haya NaNs extraños en Train)
-ml_checker = MLReadinessChecker(train_dataset)
-ml_checker.check()
-
-# ============================================================
-# 3. FULL ML BENCHMARK (Entrena, Optimiza y Compara)
-# ============================================================
-# Aquí matamos 3 pájaros de un tiro: compara, busca hiperparámetros 
-# con TimeSeriesSplit y guarda el mejor modelo.
-benchmark = MLBenchmark(
-    train_dataset=train_dataset,
-    test_dataset=test_dataset,
-)
-benchmark_results = benchmark.run()
-
-# ============================================================
-# 4. BUSINESS CALIBRATION & INSIGHTS
-# ============================================================
-print("\n========== BUSINESS CALIBRATION ==========\n")
-
-# Extraemos dinámicamente el nombre del mejor modelo que ganó el benchmark
-best_model_name = benchmark_results.iloc[0]["Model"]
-model_filename = best_model_name.lower().replace(" ", "_")
-best_model_path = f"models/best_benchmark_{model_filename}.pkl"
-
-# 4.1 Optimización de Umbrales
-optimizer = ThresholdOptimizer(
-    model_path=best_model_path,
-    test_dataset=test_dataset
-)
-optimizer.evaluate()
-
-# 4.2 Explicabilidad del modelo (SHAP / Feature Importance)
-insights = ModelInsights(
-    model_path=best_model_path,
-    feature_names=FEATURE_COLUMNS, # <-- Inyectamos la lista limpia de config.py
-)
-insights.plot_feature_importance()
-
-print("\n✅ Pipeline de AI Engineer completado exitosamente.")
+if __name__ == "__main__":
+    main()
